@@ -1,0 +1,68 @@
+# Needs a ClickHouse server on 127.0.0.1:8123; skipped without one.
+--source ../include/have_clickhouse.inc
+
+INSTALL EXTENSION vsql_clickhouse;
+SET GLOBAL vsql_clickhouse.host = '127.0.0.1';
+
+--echo #
+--echo # The first column of the first row, as text
+--echo #
+SELECT vsql_clickhouse.ch_scalar('SELECT 1 + 1') AS v;
+SELECT vsql_clickhouse.ch_scalar('SELECT number FROM numbers(5) ORDER BY number DESC') AS v;
+SELECT vsql_clickhouse.ch_scalar('SELECT ''first'', ''second''') AS v;
+
+--echo # Values keep ClickHouse's exact text: no rounding of wide numbers
+SELECT vsql_clickhouse.ch_scalar('SELECT toUInt64(18446744073709551615)') AS v;
+SELECT vsql_clickhouse.ch_scalar('SELECT toDecimal128(''12345678901234567890.123456789'', 9)') AS v;
+SELECT vsql_clickhouse.ch_scalar('SELECT toDate(''2026-12-02'')') AS v;
+SELECT vsql_clickhouse.ch_scalar('SELECT [1, 2, 3]') AS v;
+
+--echo # Tabs, newlines and backslashes in a string are restored
+SELECT HEX(vsql_clickhouse.ch_scalar('SELECT concat(''a'', char(9), ''b'', char(10), ''c'', char(92), ''d'')')) AS v;
+
+--echo # No rows, or a NULL value, returns NULL
+SELECT vsql_clickhouse.ch_scalar('SELECT 1 WHERE 0') AS v;
+SELECT vsql_clickhouse.ch_scalar('SELECT NULL') AS v;
+SELECT vsql_clickhouse.ch_scalar(NULL) AS v;
+
+--echo # An empty string is a value, not NULL
+SELECT vsql_clickhouse.ch_scalar('SELECT ''''') IS NULL AS is_null,
+       LENGTH(vsql_clickhouse.ch_scalar('SELECT ''''')) AS len;
+SELECT vsql_clickhouse.ch_scalar('SELECT '''', 1') IS NULL AS is_null;
+
+--echo # Only the first row is kept, so a large result is not held in memory
+SET GLOBAL vsql_clickhouse.max_result_bytes = 1024;
+SELECT vsql_clickhouse.ch_scalar('SELECT number FROM numbers(100000)') AS v;
+SET GLOBAL vsql_clickhouse.max_result_bytes = DEFAULT;
+
+--echo # Empty SQL is rejected by ClickHouse
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_scalar('');
+
+--echo # A long value is returned whole
+SELECT LENGTH(vsql_clickhouse.ch_scalar('SELECT repeat(''y'', 5000)')) AS bytes;
+
+--echo #
+--echo # Server version is major.minor.patch
+--echo #
+SELECT vsql_clickhouse.ch_server_version() REGEXP '^[0-9]+\\.[0-9]+\\.[0-9]+$' AS is_version;
+
+--echo #
+--echo # ClickHouse errors become SQL errors
+--echo #
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_scalar('SELECT * FROM no_such_table');
+
+--echo # A FORMAT clause is an error, not a wrongly decoded value
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_scalar('SELECT 5 FORMAT JSON');
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_scalar('SELECT 5 FORMAT CSV');
+--echo # CRLF line endings set in a SETTINGS clause do not leak into the value
+SELECT HEX(vsql_clickhouse.ch_scalar('SELECT ''ab'' SETTINGS output_format_tsv_crlf_end_of_line = 1')) AS v;
+
+--echo #
+--echo # Cleanup
+--echo #
+SET GLOBAL vsql_clickhouse.host = DEFAULT;
+UNINSTALL EXTENSION vsql_clickhouse;

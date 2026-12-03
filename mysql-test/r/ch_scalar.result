@@ -1,0 +1,87 @@
+INSTALL EXTENSION vsql_clickhouse;
+SET GLOBAL vsql_clickhouse.host = '127.0.0.1';
+#
+# The first column of the first row, as text
+#
+SELECT vsql_clickhouse.ch_scalar('SELECT 1 + 1') AS v;
+v
+2
+SELECT vsql_clickhouse.ch_scalar('SELECT number FROM numbers(5) ORDER BY number DESC') AS v;
+v
+4
+SELECT vsql_clickhouse.ch_scalar('SELECT ''first'', ''second''') AS v;
+v
+first
+# Values keep ClickHouse's exact text: no rounding of wide numbers
+SELECT vsql_clickhouse.ch_scalar('SELECT toUInt64(18446744073709551615)') AS v;
+v
+18446744073709551615
+SELECT vsql_clickhouse.ch_scalar('SELECT toDecimal128(''12345678901234567890.123456789'', 9)') AS v;
+v
+12345678901234567890.123456789
+SELECT vsql_clickhouse.ch_scalar('SELECT toDate(''2026-12-02'')') AS v;
+v
+2026-12-02
+SELECT vsql_clickhouse.ch_scalar('SELECT [1, 2, 3]') AS v;
+v
+[1,2,3]
+# Tabs, newlines and backslashes in a string are restored
+SELECT HEX(vsql_clickhouse.ch_scalar('SELECT concat(''a'', char(9), ''b'', char(10), ''c'', char(92), ''d'')')) AS v;
+v
+6109620A635C64
+# No rows, or a NULL value, returns NULL
+SELECT vsql_clickhouse.ch_scalar('SELECT 1 WHERE 0') AS v;
+v
+NULL
+SELECT vsql_clickhouse.ch_scalar('SELECT NULL') AS v;
+v
+NULL
+SELECT vsql_clickhouse.ch_scalar(NULL) AS v;
+v
+NULL
+# An empty string is a value, not NULL
+SELECT vsql_clickhouse.ch_scalar('SELECT ''''') IS NULL AS is_null,
+LENGTH(vsql_clickhouse.ch_scalar('SELECT ''''')) AS len;
+is_null	len
+0	0
+SELECT vsql_clickhouse.ch_scalar('SELECT '''', 1') IS NULL AS is_null;
+is_null
+0
+# Only the first row is kept, so a large result is not held in memory
+SET GLOBAL vsql_clickhouse.max_result_bytes = 1024;
+SELECT vsql_clickhouse.ch_scalar('SELECT number FROM numbers(100000)') AS v;
+v
+0
+SET GLOBAL vsql_clickhouse.max_result_bytes = DEFAULT;
+# Empty SQL is rejected by ClickHouse
+SELECT vsql_clickhouse.ch_scalar('');
+ERROR HY000: VDF error in function 'ch_scalar': ClickHouse error 62 (SYNTAX_ERROR): Empty query.
+# A long value is returned whole
+SELECT LENGTH(vsql_clickhouse.ch_scalar('SELECT repeat(''y'', 5000)')) AS bytes;
+bytes
+5000
+#
+# Server version is major.minor.patch
+#
+SELECT vsql_clickhouse.ch_server_version() REGEXP '^[0-9]+\\.[0-9]+\\.[0-9]+$' AS is_version;
+is_version
+1
+#
+# ClickHouse errors become SQL errors
+#
+SELECT vsql_clickhouse.ch_scalar('SELECT * FROM no_such_table');
+ERROR HY000: VDF error in function 'ch_scalar': ClickHouse error 60 (UNKNOWN_TABLE): Unknown table expression identifier 'no_such_table' in scope SELECT * FROM no_such_table.
+# A FORMAT clause is an error, not a wrongly decoded value
+SELECT vsql_clickhouse.ch_scalar('SELECT 5 FORMAT JSON');
+ERROR HY000: VDF error in function 'ch_scalar': ClickHouse replied in format JSON, not TabSeparated; remove the FORMAT clause, the function sets the format itself
+SELECT vsql_clickhouse.ch_scalar('SELECT 5 FORMAT CSV');
+ERROR HY000: VDF error in function 'ch_scalar': ClickHouse replied in format CSV, not TabSeparated; remove the FORMAT clause, the function sets the format itself
+# CRLF line endings set in a SETTINGS clause do not leak into the value
+SELECT HEX(vsql_clickhouse.ch_scalar('SELECT ''ab'' SETTINGS output_format_tsv_crlf_end_of_line = 1')) AS v;
+v
+6162
+#
+# Cleanup
+#
+SET GLOBAL vsql_clickhouse.host = DEFAULT;
+UNINSTALL EXTENSION vsql_clickhouse;

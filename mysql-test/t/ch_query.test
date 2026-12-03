@@ -1,0 +1,86 @@
+# Needs a ClickHouse server on 127.0.0.1:8123; skipped without one.
+--source ../include/have_clickhouse.inc
+
+INSTALL EXTENSION vsql_clickhouse;
+SET GLOBAL vsql_clickhouse.host = '127.0.0.1';
+
+--echo #
+--echo # Rows come back as a JSON array with one object per row
+--echo #
+SELECT vsql_clickhouse.ch_query('SELECT toUInt8(number) AS n FROM numbers(3)') AS rows_json;
+SELECT CAST(vsql_clickhouse.ch_query('SELECT toUInt8(number) AS n FROM numbers(3)') AS JSON) AS rows_json;
+
+--echo # Column names are the object keys, in select-list order
+SELECT vsql_clickhouse.ch_query('SELECT 1 AS a, ''x'' AS b, NULL AS c') AS rows_json;
+
+--echo # A query with no rows returns an empty array, not NULL
+SELECT vsql_clickhouse.ch_query('SELECT 1 WHERE 0') AS rows_json;
+
+--echo # 64-bit integers arrive as JSON numbers, not strings
+SELECT vsql_clickhouse.ch_query('SELECT toUInt64(18446744073709551615) AS u, toInt64(-9223372036854775808) AS i') AS rows_json;
+
+--echo # Strings are JSON-escaped
+SELECT vsql_clickhouse.ch_query('SELECT concat(''tab'', char(9), ''quote"'', char(92)) AS s') AS rows_json;
+
+--echo #
+--echo # JSON_TABLE turns the result into MySQL rows
+--echo #
+SELECT SUM(jt.n) AS total
+FROM JSON_TABLE(vsql_clickhouse.ch_query('SELECT toUInt8(number) AS n FROM numbers(4)'),
+                '$[*]' COLUMNS(n INT PATH '$.n')) AS jt;
+
+CREATE TABLE local_names (id INT PRIMARY KEY, name VARCHAR(10));
+INSERT INTO local_names VALUES (0, 'zero'), (1, 'one'), (2, 'two');
+SELECT l.name, jt.sq
+FROM JSON_TABLE(vsql_clickhouse.ch_query('SELECT number AS id, number * number AS sq FROM numbers(3)'),
+                '$[*]' COLUMNS(id INT PATH '$.id', sq INT PATH '$.sq')) AS jt
+JOIN local_names AS l ON l.id = jt.id
+ORDER BY l.id;
+DROP TABLE local_names;
+
+--echo #
+--echo # Results larger than the output buffer are returned whole, and the
+--echo # ClickHouse query runs only once
+--echo #
+SET @marker = REPLACE(UUID(), '-', '');
+SELECT LENGTH(vsql_clickhouse.ch_query(CONCAT('SELECT number, toString(number) AS s FROM numbers(20000) /* ', @marker, ' */'))) AS bytes;
+SELECT vsql_clickhouse.ch_exec('SYSTEM FLUSH LOGS') AS flushed;
+SELECT vsql_clickhouse.ch_scalar(CONCAT('SELECT count() FROM system.query_log WHERE type = ''QueryFinish'' AND query LIKE ''%', @marker, '%'' AND query NOT LIKE ''%system.query_log%''')) AS executions;
+
+--echo #
+--echo # Results can be stored in a table without truncation
+--echo #
+CREATE TABLE saved_docs AS SELECT vsql_clickhouse.ch_query('SELECT repeat(''x'', 300) AS s') AS doc;
+SELECT LENGTH(doc) AS bytes, LENGTH(JSON_UNQUOTE(JSON_EXTRACT(doc, '$[0].s'))) AS value_length FROM saved_docs;
+DROP TABLE saved_docs;
+
+--echo #
+--echo # NULL input returns NULL
+--echo #
+SELECT vsql_clickhouse.ch_query(NULL) AS rows_json;
+
+--echo #
+--echo # ClickHouse errors become SQL errors naming the ClickHouse error code
+--echo #
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_query('SELECT * FROM vsql_ch_no_such_table');
+--replace_regex /Expected one of:.*/Expected one of: .../
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_query('SELEC 1');
+
+--echo #
+--echo # A FORMAT clause is an error, not a wrongly decoded result
+--echo #
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_query('SELECT number FROM numbers(3) FORMAT CSV');
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_query('SELECT 1 AS a FORMAT JSON');
+--echo # So is a SETTINGS clause that turns off the JSON array
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_query('SELECT number AS n FROM numbers(3) SETTINGS output_format_json_array_of_rows = 0');
+
+--echo #
+--echo # Cleanup
+--echo #
+SET GLOBAL vsql_clickhouse.host = DEFAULT;
+UNINSTALL EXTENSION vsql_clickhouse;

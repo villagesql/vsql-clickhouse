@@ -1,0 +1,91 @@
+# Needs a ClickHouse server on 127.0.0.1:8123; skipped without one.
+--source ../include/have_clickhouse.inc
+
+--source include/have_component_keyring_file.inc
+
+# Restart the server with component_keyring_file, by writing a local manifest
+# and keyring config into the data directory. This needs only files under
+# include/, which every VillageSQL test package ships.
+--disable_query_log
+--let CURRENT_DATADIR = `SELECT @@datadir`
+--let VSQL_CH_KEYRING_PATH = $MYSQLTEST_VARDIR/vsql_ch_keyring
+--perl
+use strict;
+use File::Basename;
+my ($exename) = fileparse($ENV{'MYSQLD'}, qr/\.[^.]*/);
+my $datadir = $ENV{'CURRENT_DATADIR'};
+open(my $m, '>', "$datadir/$exename.my") or die "cannot write manifest";
+print $m '{ "components": "file://component_keyring_file" }';
+close($m);
+open(my $c, '>', "$datadir/component_keyring_file.cnf") or die "cannot write keyring config";
+print $c '{ "path": "' . $ENV{'VSQL_CH_KEYRING_PATH'} . '", "read_only": false }';
+close($c);
+EOF
+--let $restart_parameters = restart:
+--source include/restart_mysqld_no_echo.inc
+--enable_query_log
+
+INSTALL EXTENSION vsql_clickhouse;
+SET GLOBAL vsql_clickhouse.host = '127.0.0.1';
+
+--replace_regex /\.dll/.so/
+--eval INSTALL PLUGIN keyring_udf SONAME '$KEYRING_UDF'
+--replace_regex /\.dll/.so/
+--eval CREATE FUNCTION keyring_key_store RETURNS INTEGER SONAME '$KEYRING_UDF'
+--replace_regex /\.dll/.so/
+--eval CREATE FUNCTION keyring_key_remove RETURNS INTEGER SONAME '$KEYRING_UDF'
+
+--echo #
+--echo # A ClickHouse user whose password is kept only in the keyring
+--echo #
+SELECT vsql_clickhouse.ch_exec('DROP USER IF EXISTS vsql_ch_keyring_user') AS written;
+SELECT vsql_clickhouse.ch_exec('CREATE USER vsql_ch_keyring_user IDENTIFIED WITH sha256_password BY ''kr-secret-1''') AS written;
+SELECT keyring_key_store('vsql_ch_password', 'SECRET', 'kr-secret-1') AS saved;
+
+SET GLOBAL vsql_clickhouse.user = 'vsql_ch_keyring_user';
+SET GLOBAL vsql_clickhouse.password_keyring_id = 'vsql_ch_password';
+SET GLOBAL vsql_clickhouse.password_keyring_auth_id = 'root@localhost';
+SELECT vsql_clickhouse.ch_scalar('SELECT currentUser()') AS clickhouse_user;
+SELECT JSON_EXTRACT(vsql_clickhouse.ch_status(), '$.password') AS password,
+       JSON_EXTRACT(vsql_clickhouse.ch_status(), '$.server_error') AS server_error;
+
+--echo # The password is not visible in any variable
+SHOW GLOBAL VARIABLES LIKE 'vsql_clickhouse.password%';
+
+--echo # A wrong password in the keyring is rejected by ClickHouse
+SELECT keyring_key_remove('vsql_ch_password') AS removed;
+SELECT keyring_key_store('vsql_ch_password', 'SECRET', 'not-the-password') AS saved;
+--replace_regex /: [^:]*$/: .../
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_scalar('SELECT currentUser()');
+
+--echo # An entry stored by another account is not found without its owner
+SET GLOBAL vsql_clickhouse.password_keyring_auth_id = DEFAULT;
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_scalar('SELECT 1');
+
+--echo #
+--echo # Cleanup
+--echo #
+SELECT keyring_key_remove('vsql_ch_password') AS removed;
+SET GLOBAL vsql_clickhouse.user = DEFAULT;
+SET GLOBAL vsql_clickhouse.password_keyring_id = DEFAULT;
+SET GLOBAL vsql_clickhouse.password_keyring_auth_id = DEFAULT;
+SELECT vsql_clickhouse.ch_exec('DROP USER vsql_ch_keyring_user') AS written;
+SET GLOBAL vsql_clickhouse.host = DEFAULT;
+UNINSTALL EXTENSION vsql_clickhouse;
+DROP FUNCTION keyring_key_store;
+DROP FUNCTION keyring_key_remove;
+UNINSTALL PLUGIN keyring_udf;
+--disable_query_log
+--perl
+use strict;
+use File::Basename;
+my ($exename) = fileparse($ENV{'MYSQLD'}, qr/\.[^.]*/);
+my $datadir = $ENV{'CURRENT_DATADIR'};
+unlink "$datadir/$exename.my";
+unlink "$datadir/component_keyring_file.cnf";
+unlink $ENV{'VSQL_CH_KEYRING_PATH'};
+EOF
+--source include/force_restart.inc
+--enable_query_log

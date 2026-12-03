@@ -1,0 +1,97 @@
+INSTALL EXTENSION vsql_clickhouse;
+SET GLOBAL vsql_clickhouse.host = '127.0.0.1';
+#
+# Rows come back as a JSON array with one object per row
+#
+SELECT vsql_clickhouse.ch_query('SELECT toUInt8(number) AS n FROM numbers(3)') AS rows_json;
+rows_json
+[{"n":0},{"n":1},{"n":2}]
+SELECT CAST(vsql_clickhouse.ch_query('SELECT toUInt8(number) AS n FROM numbers(3)') AS JSON) AS rows_json;
+rows_json
+[{"n": 0}, {"n": 1}, {"n": 2}]
+# Column names are the object keys, in select-list order
+SELECT vsql_clickhouse.ch_query('SELECT 1 AS a, ''x'' AS b, NULL AS c') AS rows_json;
+rows_json
+[{"a":1,"b":"x","c":null}]
+# A query with no rows returns an empty array, not NULL
+SELECT vsql_clickhouse.ch_query('SELECT 1 WHERE 0') AS rows_json;
+rows_json
+[]
+# 64-bit integers arrive as JSON numbers, not strings
+SELECT vsql_clickhouse.ch_query('SELECT toUInt64(18446744073709551615) AS u, toInt64(-9223372036854775808) AS i') AS rows_json;
+rows_json
+[{"u":18446744073709551615,"i":-9223372036854775808}]
+# Strings are JSON-escaped
+SELECT vsql_clickhouse.ch_query('SELECT concat(''tab'', char(9), ''quote"'', char(92)) AS s') AS rows_json;
+rows_json
+[{"s":"tab\tquote\"\\"}]
+#
+# JSON_TABLE turns the result into MySQL rows
+#
+SELECT SUM(jt.n) AS total
+FROM JSON_TABLE(vsql_clickhouse.ch_query('SELECT toUInt8(number) AS n FROM numbers(4)'),
+'$[*]' COLUMNS(n INT PATH '$.n')) AS jt;
+total
+6
+CREATE TABLE local_names (id INT PRIMARY KEY, name VARCHAR(10));
+INSERT INTO local_names VALUES (0, 'zero'), (1, 'one'), (2, 'two');
+SELECT l.name, jt.sq
+FROM JSON_TABLE(vsql_clickhouse.ch_query('SELECT number AS id, number * number AS sq FROM numbers(3)'),
+'$[*]' COLUMNS(id INT PATH '$.id', sq INT PATH '$.sq')) AS jt
+JOIN local_names AS l ON l.id = jt.id
+ORDER BY l.id;
+name	sq
+zero	0
+one	1
+two	4
+DROP TABLE local_names;
+#
+# Results larger than the output buffer are returned whole, and the
+# ClickHouse query runs only once
+#
+SET @marker = REPLACE(UUID(), '-', '');
+SELECT LENGTH(vsql_clickhouse.ch_query(CONCAT('SELECT number, toString(number) AS s FROM numbers(20000) /* ', @marker, ' */'))) AS bytes;
+bytes
+557781
+SELECT vsql_clickhouse.ch_exec('SYSTEM FLUSH LOGS') AS flushed;
+flushed
+0
+SELECT vsql_clickhouse.ch_scalar(CONCAT('SELECT count() FROM system.query_log WHERE type = ''QueryFinish'' AND query LIKE ''%', @marker, '%'' AND query NOT LIKE ''%system.query_log%''')) AS executions;
+executions
+1
+#
+# Results can be stored in a table without truncation
+#
+CREATE TABLE saved_docs AS SELECT vsql_clickhouse.ch_query('SELECT repeat(''x'', 300) AS s') AS doc;
+SELECT LENGTH(doc) AS bytes, LENGTH(JSON_UNQUOTE(JSON_EXTRACT(doc, '$[0].s'))) AS value_length FROM saved_docs;
+bytes	value_length
+310	300
+DROP TABLE saved_docs;
+#
+# NULL input returns NULL
+#
+SELECT vsql_clickhouse.ch_query(NULL) AS rows_json;
+rows_json
+NULL
+#
+# ClickHouse errors become SQL errors naming the ClickHouse error code
+#
+SELECT vsql_clickhouse.ch_query('SELECT * FROM vsql_ch_no_such_table');
+ERROR HY000: VDF error in function 'ch_query': ClickHouse error 60 (UNKNOWN_TABLE): Unknown table expression identifier 'vsql_ch_no_such_table' in scope SELECT * FROM vsql_ch_no_such_table.
+SELECT vsql_clickhouse.ch_query('SELEC 1');
+ERROR HY000: VDF error in function 'ch_query': ClickHouse error 62 (SYNTAX_ERROR): Syntax error: failed at position 1 (SELEC): SELEC 1. Expected one of: ...
+#
+# A FORMAT clause is an error, not a wrongly decoded result
+#
+SELECT vsql_clickhouse.ch_query('SELECT number FROM numbers(3) FORMAT CSV');
+ERROR HY000: VDF error in function 'ch_query': ClickHouse replied in format CSV, not JSONEachRow; remove the FORMAT clause, the function sets the format itself
+SELECT vsql_clickhouse.ch_query('SELECT 1 AS a FORMAT JSON');
+ERROR HY000: VDF error in function 'ch_query': ClickHouse replied in format JSON, not JSONEachRow; remove the FORMAT clause, the function sets the format itself
+# So is a SETTINGS clause that turns off the JSON array
+SELECT vsql_clickhouse.ch_query('SELECT number AS n FROM numbers(3) SETTINGS output_format_json_array_of_rows = 0');
+ERROR HY000: VDF error in function 'ch_query': ClickHouse did not reply with a JSON array; a SETTINGS clause in the query must not change the output format
+#
+# Cleanup
+#
+SET GLOBAL vsql_clickhouse.host = DEFAULT;
+UNINSTALL EXTENSION vsql_clickhouse;
