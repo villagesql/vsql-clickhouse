@@ -87,6 +87,9 @@ SELECT vsql_clickhouse.ch_query('SELECT number FROM numbers(3) FORMAT CSV');
 ERROR HY000: VDF error in function 'ch_query': ClickHouse replied in format CSV, not JSONEachRow; remove the FORMAT clause, the function sets the format itself
 SELECT vsql_clickhouse.ch_query('SELECT 1 AS a FORMAT JSON');
 ERROR HY000: VDF error in function 'ch_query': ClickHouse replied in format JSON, not JSONEachRow; remove the FORMAT clause, the function sets the format itself
+# So is a SETTINGS clause that turns off the JSON array
+SELECT vsql_clickhouse.ch_query('SELECT number AS n FROM numbers(3) SETTINGS output_format_json_array_of_rows = 0');
+ERROR HY000: VDF error in function 'ch_query': ClickHouse did not reply with a JSON array; a SETTINGS clause in the query must not change the output format
 #
 # Cleanup
 #

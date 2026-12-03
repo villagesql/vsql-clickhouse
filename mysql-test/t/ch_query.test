@@ -75,6 +75,9 @@ SELECT vsql_clickhouse.ch_query('SELEC 1');
 SELECT vsql_clickhouse.ch_query('SELECT number FROM numbers(3) FORMAT CSV');
 --error ER_UDF_ERROR
 SELECT vsql_clickhouse.ch_query('SELECT 1 AS a FORMAT JSON');
+--echo # So is a SETTINGS clause that turns off the JSON array
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_query('SELECT number AS n FROM numbers(3) SETTINGS output_format_json_array_of_rows = 0');
 
 --echo #
 --echo # Cleanup

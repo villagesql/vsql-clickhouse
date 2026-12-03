@@ -76,6 +76,10 @@ SELECT vsql_clickhouse.ch_scalar('SELECT 5 FORMAT JSON');
 ERROR HY000: VDF error in function 'ch_scalar': ClickHouse replied in format JSON, not TabSeparated; remove the FORMAT clause, the function sets the format itself
 SELECT vsql_clickhouse.ch_scalar('SELECT 5 FORMAT CSV');
 ERROR HY000: VDF error in function 'ch_scalar': ClickHouse replied in format CSV, not TabSeparated; remove the FORMAT clause, the function sets the format itself
+# CRLF line endings set in a SETTINGS clause do not leak into the value
+SELECT HEX(vsql_clickhouse.ch_scalar('SELECT ''ab'' SETTINGS output_format_tsv_crlf_end_of_line = 1')) AS v;
+v
+6162
 #
 # Cleanup
 #

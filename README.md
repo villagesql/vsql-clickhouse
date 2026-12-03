@@ -407,6 +407,15 @@ SET SESSION vsql_clickhouse.session_settings = 'max_threads 2, final 1';
   precision with `ch_scalar`, which returns ClickHouse's text.
 - **No `FORMAT` clause.** The functions set the output format themselves, and
   a query that names another output format is an error.
+- **Output-format settings in a `SETTINGS` clause are not checked.** A
+  `SETTINGS` clause in the query overrides what the extension sends, and
+  unlike `settings` and `session_settings` it is not checked against the
+  reserved names. `ch_query` raises an error when the reply is not a JSON
+  array (for example with `output_format_json_array_of_rows = 0`), and
+  `ch_scalar` ignores `output_format_tsv_crlf_end_of_line`. The others are not
+  caught: `format_tsv_null_representation = 'NULL'` makes `ch_scalar` return
+  the text `NULL` for a NULL value. Leave the reserved settings out of
+  `SETTINGS` clauses.
 - **Invalid UTF-8 is replaced, not rejected.** Invalid UTF-8 in a ClickHouse
   string is replaced with U+FFFD in `ch_query` output, so the result is always
   valid JSON.

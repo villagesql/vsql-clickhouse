@@ -851,7 +851,11 @@ long long written_rows(std::string_view summary) {
 std::optional<std::string> first_tsv_field(const Response &resp) {
   if (!resp.any_row) return std::nullopt;
   const std::string_view body = resp.body;
-  const std::string_view field = body.substr(0, body.find_first_of("\t\n"));
+  std::string_view field = body.substr(0, body.find_first_of("\t\n"));
+  // TabSeparated escapes a CR inside a value, so a raw one can only be the
+  // line ending that output_format_tsv_crlf_end_of_line, set in the query's
+  // SETTINGS clause, adds.
+  if (!field.empty() && field.back() == '\r') field.remove_suffix(1);
   if (field == "\\N") return std::nullopt;
   std::string value;
   value.reserve(field.size());
@@ -1037,6 +1041,14 @@ void ch_query_impl(PendingResult &st, StringArg sql, StringResult out) try {
     // line break, so dropping them all leaves compact JSON.
     resp.body.erase(std::remove(resp.body.begin(), resp.body.end(), '\n'),
                     resp.body.end());
+    // A SETTINGS clause in the SQL overrides the URL parameters, so
+    // output_format_json_array_of_rows = 0 there yields bare row objects.
+    // A statement with no result set has an empty body.
+    if (!resp.body.empty() &&
+        (resp.body.front() != '[' || resp.body.back() != ']')) {
+      return "ClickHouse did not reply with a JSON array; a SETTINGS clause "
+             "in the query must not change the output format";
+    }
     value = std::move(resp.body);
     return std::nullopt;
   });
