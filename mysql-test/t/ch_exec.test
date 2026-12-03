@@ -1,0 +1,70 @@
+# These tests talk to a ClickHouse server on 127.0.0.1:8123 and are skipped
+# when none answers there.
+--perl
+use strict;
+use IO::Socket::INET;
+my $up = 0;
+my $sock = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 8123,
+                                 Proto => 'tcp', Timeout => 3);
+if ($sock) {
+  print $sock "GET /ping HTTP/1.0\r\n\r\n";
+  local $/;
+  my $reply = <$sock> // '';
+  $up = 1 if $reply =~ /Ok\./;
+  close($sock);
+}
+open(my $fh, '>', "$ENV{MYSQLTEST_VARDIR}/tmp/ch_exec_clickhouse.inc") or die;
+print $fh "let \$clickhouse_up = $up;\n";
+close($fh);
+EOF
+--source $MYSQLTEST_VARDIR/tmp/ch_exec_clickhouse.inc
+--remove_file $MYSQLTEST_VARDIR/tmp/ch_exec_clickhouse.inc
+if (!$clickhouse_up)
+{
+  --skip Needs a ClickHouse server on 127.0.0.1:8123
+}
+
+INSTALL EXTENSION vsql_clickhouse;
+SET GLOBAL vsql_clickhouse.host = '127.0.0.1';
+
+--echo #
+--echo # DDL and DML run on ClickHouse; the result is rows written
+--echo #
+SELECT vsql_clickhouse.ch_exec('DROP DATABASE IF EXISTS vsql_ch_exec_test') AS written;
+SELECT vsql_clickhouse.ch_exec('CREATE DATABASE vsql_ch_exec_test') AS written;
+SELECT vsql_clickhouse.ch_exec('CREATE TABLE vsql_ch_exec_test.t (id UInt32, v String) ENGINE = MergeTree ORDER BY id') AS written;
+SELECT vsql_clickhouse.ch_exec('INSERT INTO vsql_ch_exec_test.t VALUES (1, ''a''), (2, ''b'')') AS written;
+SELECT vsql_clickhouse.ch_scalar('SELECT count() FROM vsql_ch_exec_test.t') AS row_count;
+SELECT vsql_clickhouse.ch_exec('INSERT INTO vsql_ch_exec_test.t SELECT number + 10, toString(number) FROM numbers(5)') AS written;
+
+--echo # A query's result is discarded; nothing is written
+SELECT vsql_clickhouse.ch_exec('SELECT * FROM vsql_ch_exec_test.t') AS written;
+
+--echo # Rows from a MySQL table, built into the statement text
+CREATE TABLE src (id INT, v VARCHAR(10));
+INSERT INTO src VALUES (100, 'p'), (101, 'q');
+SELECT vsql_clickhouse.ch_exec(CONCAT('INSERT INTO vsql_ch_exec_test.t VALUES ',
+       GROUP_CONCAT(CONCAT('(', id, ', ', QUOTE(v), ')') ORDER BY id SEPARATOR ', '))) AS written
+FROM src;
+DROP TABLE src;
+SELECT vsql_clickhouse.ch_query('SELECT id, v FROM vsql_ch_exec_test.t WHERE id >= 100 ORDER BY id') AS rows_json;
+
+--echo # The vsql_clickhouse.database variable sets the default database
+SET GLOBAL vsql_clickhouse.database = 'vsql_ch_exec_test';
+SELECT vsql_clickhouse.ch_scalar('SELECT count() FROM t') AS row_count;
+SET GLOBAL vsql_clickhouse.database = DEFAULT;
+
+--echo # NULL input returns NULL and runs nothing
+SELECT vsql_clickhouse.ch_exec(NULL) AS written;
+
+--echo # A failing statement is an SQL error
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_exec('INSERT INTO vsql_ch_exec_test.missing VALUES (1)');
+
+SELECT vsql_clickhouse.ch_exec('DROP DATABASE vsql_ch_exec_test') AS written;
+
+--echo #
+--echo # Cleanup
+--echo #
+SET GLOBAL vsql_clickhouse.host = DEFAULT;
+UNINSTALL EXTENSION vsql_clickhouse;

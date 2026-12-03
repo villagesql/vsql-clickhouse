@@ -1,0 +1,75 @@
+# ----------------------------------------------------------------------
+# Setup
+# Creating local configuration file for keyring component: component_keyring_file
+# Creating manifest file for current MySQL server instance
+# Re-starting mysql server with manifest file
+# ----------------------------------------------------------------------
+INSTALL EXTENSION vsql_clickhouse;
+SET GLOBAL vsql_clickhouse.host = '127.0.0.1';
+INSTALL PLUGIN keyring_udf SONAME 'keyring_udf.so';
+CREATE FUNCTION keyring_key_store RETURNS INTEGER SONAME 'keyring_udf.so';
+CREATE FUNCTION keyring_key_remove RETURNS INTEGER SONAME 'keyring_udf.so';
+#
+# A ClickHouse user whose password is kept only in the keyring
+#
+SELECT vsql_clickhouse.ch_exec('DROP USER IF EXISTS vsql_ch_keyring_user') AS written;
+written
+0
+SELECT vsql_clickhouse.ch_exec('CREATE USER vsql_ch_keyring_user IDENTIFIED WITH sha256_password BY ''kr-secret-1''') AS written;
+written
+0
+SELECT keyring_key_store('vsql_ch_password', 'SECRET', 'kr-secret-1') AS saved;
+saved
+1
+SET GLOBAL vsql_clickhouse.user = 'vsql_ch_keyring_user';
+SET GLOBAL vsql_clickhouse.password_keyring_id = 'vsql_ch_password';
+SET GLOBAL vsql_clickhouse.password_keyring_auth_id = 'root@localhost';
+SELECT vsql_clickhouse.ch_scalar('SELECT currentUser()') AS clickhouse_user;
+clickhouse_user
+vsql_ch_keyring_user
+SELECT JSON_EXTRACT(vsql_clickhouse.ch_status(), '$.password') AS password,
+JSON_EXTRACT(vsql_clickhouse.ch_status(), '$.server_error') AS server_error;
+password	server_error
+"from keyring"	""
+# The password is not visible in any variable
+SHOW GLOBAL VARIABLES LIKE 'vsql_clickhouse.password%';
+Variable_name	Value
+vsql_clickhouse.password_keyring_auth_id	root@localhost
+vsql_clickhouse.password_keyring_id	vsql_ch_password
+# A wrong password in the keyring is rejected by ClickHouse
+SELECT keyring_key_remove('vsql_ch_password') AS removed;
+removed
+1
+SELECT keyring_key_store('vsql_ch_password', 'SECRET', 'not-the-password') AS saved;
+saved
+1
+SELECT vsql_clickhouse.ch_scalar('SELECT currentUser()');
+ERROR HY000: VDF error in function 'ch_scalar': ClickHouse error 516 (AUTHENTICATION_FAILED): vsql_ch_keyring_user: Authentication failed: ...
+# An entry stored by another account is not found without its owner
+SET GLOBAL vsql_clickhouse.password_keyring_auth_id = DEFAULT;
+SELECT vsql_clickhouse.ch_scalar('SELECT 1');
+ERROR HY000: VDF error in function 'ch_scalar': keyring has no entry 'vsql_ch_password' (vsql_clickhouse.password_keyring_id)
+#
+# Cleanup
+#
+SELECT keyring_key_remove('vsql_ch_password') AS removed;
+removed
+1
+SET GLOBAL vsql_clickhouse.user = DEFAULT;
+SET GLOBAL vsql_clickhouse.password_keyring_id = DEFAULT;
+SET GLOBAL vsql_clickhouse.password_keyring_auth_id = DEFAULT;
+SELECT vsql_clickhouse.ch_exec('DROP USER vsql_ch_keyring_user') AS written;
+written
+0
+SET GLOBAL vsql_clickhouse.host = DEFAULT;
+UNINSTALL EXTENSION vsql_clickhouse;
+DROP FUNCTION keyring_key_store;
+DROP FUNCTION keyring_key_remove;
+UNINSTALL PLUGIN keyring_udf;
+# ----------------------------------------------------------------------
+# Teardown
+# Removing manifest file for current MySQL server instance
+# Removing local keyring file for keyring component: component_keyring_file
+# Removing local configuration file for keyring component: component_keyring_file
+# Restarting server without the manifest file
+# ----------------------------------------------------------------------

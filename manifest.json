@@ -1,7 +1,7 @@
 {
-  "name": "vsql_extension_template",
-  "version": "1.0.0",
-  "description": "Template project for creating VillageSQL extensions",
-  "author": "Your Name",
+  "name": "vsql_clickhouse",
+  "version": "0.0.1",
+  "description": "Query a ClickHouse server from VillageSQL: run ClickHouse SQL and read the results as JSON",
+  "author": "VillageSQL Contributors",
   "license": "GPL-2.0"
 }

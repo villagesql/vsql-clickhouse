@@ -1,0 +1,124 @@
+INSTALL EXTENSION vsql_clickhouse;
+SET GLOBAL vsql_clickhouse.host = '127.0.0.1';
+#
+# Session settings are sent with every query on this connection
+#
+SET SESSION vsql_clickhouse.session_settings = 'max_threads 3';
+SELECT vsql_clickhouse.ch_scalar('SELECT getSetting(''max_threads'')') AS v;
+v
+3
+# Several settings, and a quoted value holding a comma
+SET SESSION vsql_clickhouse.session_settings = 'max_threads 2,  log_comment ''a, b'', max_block_size 100';
+SELECT vsql_clickhouse.ch_scalar('SELECT getSetting(''log_comment'')') AS v;
+v
+a, b
+SELECT vsql_clickhouse.ch_scalar('SELECT getSetting(''max_block_size'')') AS v;
+v
+100
+# A backslash escapes a comma in an unquoted value
+SET SESSION vsql_clickhouse.session_settings = 'log_comment x\\,y';
+SELECT @@SESSION.vsql_clickhouse.session_settings AS setting_text;
+setting_text
+log_comment x\,y
+SELECT vsql_clickhouse.ch_scalar('SELECT getSetting(''log_comment'')') AS v;
+v
+x,y
+# Global settings apply too; the session value wins for the same name
+SET GLOBAL vsql_clickhouse.settings = 'max_threads 5, max_block_size 777';
+SET SESSION vsql_clickhouse.session_settings = 'max_threads 4';
+SELECT vsql_clickhouse.ch_scalar('SELECT getSetting(''max_threads'')') AS v;
+v
+4
+SELECT vsql_clickhouse.ch_scalar('SELECT getSetting(''max_block_size'')') AS v;
+v
+777
+SET GLOBAL vsql_clickhouse.settings = DEFAULT;
+SET SESSION vsql_clickhouse.session_settings = DEFAULT;
+# Malformed settings are reported, not ignored
+SET SESSION vsql_clickhouse.session_settings = 'max_threads';
+SELECT vsql_clickhouse.ch_scalar('SELECT 1');
+ERROR HY000: VDF error in function 'ch_scalar': vsql_clickhouse.session_settings: expected a value after setting 'max_threads'
+SET SESSION vsql_clickhouse.session_settings = 'log_comment ''open';
+SELECT vsql_clickhouse.ch_scalar('SELECT 1');
+ERROR HY000: VDF error in function 'ch_scalar': vsql_clickhouse.session_settings: unterminated quote in the value of 'log_comment'
+SET SESSION vsql_clickhouse.session_settings = 'max_threads 1 extra, x';
+SELECT vsql_clickhouse.ch_scalar('SELECT 1');
+ERROR HY000: VDF error in function 'ch_scalar': vsql_clickhouse.session_settings: expected a value after setting 'x'
+SET SESSION vsql_clickhouse.session_settings = DEFAULT;
+# An unknown setting is rejected by ClickHouse
+SET SESSION vsql_clickhouse.session_settings = 'vsql_no_such_setting 1';
+SELECT vsql_clickhouse.ch_scalar('SELECT 1');
+ERROR HY000: VDF error in function 'ch_scalar': ClickHouse error 115 (UNKNOWN_SETTING): Setting vsql_no_such_setting is neither a builtin setting nor started with the prefix 'SQL_' registered for user-defined settings.
+SET SESSION vsql_clickhouse.session_settings = DEFAULT;
+#
+# Results over max_result_bytes are an error, never truncated
+#
+SET GLOBAL vsql_clickhouse.max_result_bytes = 1024;
+SELECT vsql_clickhouse.ch_query('SELECT repeat(''x'', 2000) AS s');
+ERROR HY000: VDF error in function 'ch_query': result is larger than vsql_clickhouse.max_result_bytes (1024 bytes)
+SELECT LENGTH(vsql_clickhouse.ch_query('SELECT repeat(''x'', 900) AS s')) AS bytes;
+bytes
+910
+SET GLOBAL vsql_clickhouse.max_result_bytes = DEFAULT;
+#
+# Connection problems are errors
+#
+SET GLOBAL vsql_clickhouse.port = 1;
+SELECT vsql_clickhouse.ch_scalar('SELECT 1');
+ERROR HY000: VDF error in function 'ch_scalar': request to ClickHouse at http://127.0.0.1:1 failed: Failed to connect to 127.0.0.1 port 1 after N ms: Could not connect to server
+SET GLOBAL vsql_clickhouse.port = DEFAULT;
+SET GLOBAL vsql_clickhouse.host = 'bad host/name';
+SELECT vsql_clickhouse.ch_scalar('SELECT 1');
+ERROR HY000: VDF error in function 'ch_scalar': vsql_clickhouse.host must be a host name or IP address (letters, digits, '.', '-', '_', ':')
+SET GLOBAL vsql_clickhouse.host = '127.0.0.1';
+# A request that outlives timeout_ms is an error
+SET GLOBAL vsql_clickhouse.timeout_ms = 500;
+SELECT vsql_clickhouse.ch_scalar('SELECT sleep(2)');
+ERROR HY000: VDF error in function 'ch_scalar': request to ClickHouse at http://127.0.0.1:8123 failed: Operation timed out after N milliseconds with 0 bytes received
+SET GLOBAL vsql_clickhouse.timeout_ms = DEFAULT;
+#
+# The password comes only from the keyring; no variable holds it
+#
+SET GLOBAL vsql_clickhouse.password_keyring_id = 'vsql_ch_test_password';
+SELECT vsql_clickhouse.ch_scalar('SELECT 1');
+ERROR HY000: VDF error in function 'ch_scalar': vsql_clickhouse.password_keyring_id is set but no keyring component is loaded
+SHOW GLOBAL VARIABLES LIKE 'vsql_clickhouse%';
+Variable_name	Value
+vsql_clickhouse.connect_timeout_ms	10000
+vsql_clickhouse.database	default
+vsql_clickhouse.host	127.0.0.1
+vsql_clickhouse.max_result_bytes	16777216
+vsql_clickhouse.min_tls_version	default
+vsql_clickhouse.password_keyring_auth_id	
+vsql_clickhouse.password_keyring_id	vsql_ch_test_password
+vsql_clickhouse.port	8123
+vsql_clickhouse.secure	OFF
+vsql_clickhouse.session_settings	
+vsql_clickhouse.settings	
+vsql_clickhouse.timeout_ms	30000
+vsql_clickhouse.tls_ca_file	
+vsql_clickhouse.tls_verify	ON
+vsql_clickhouse.user	default
+SET GLOBAL vsql_clickhouse.password_keyring_id = DEFAULT;
+#
+# ch_status reports configuration and the server version
+#
+SELECT JSON_EXTRACT(vsql_clickhouse.ch_status(), '$.host') AS host,
+JSON_EXTRACT(vsql_clickhouse.ch_status(), '$.port') AS port,
+JSON_EXTRACT(vsql_clickhouse.ch_status(), '$.password') AS password,
+JSON_UNQUOTE(JSON_EXTRACT(vsql_clickhouse.ch_status(), '$.server_version')) <> '' AS has_version,
+JSON_EXTRACT(vsql_clickhouse.ch_status(), '$.server_error') AS server_error;
+host	port	password	has_version	server_error
+"127.0.0.1"	8123	"not configured"	1	""
+# An unreachable server is reported in server_error, not raised
+SET GLOBAL vsql_clickhouse.port = 1;
+SELECT JSON_EXTRACT(vsql_clickhouse.ch_status(), '$.server_version') AS server_version,
+JSON_UNQUOTE(JSON_EXTRACT(vsql_clickhouse.ch_status(), '$.server_error')) LIKE '%127.0.0.1:1 failed%' AS reports_error;
+server_version	reports_error
+""	1
+SET GLOBAL vsql_clickhouse.port = DEFAULT;
+#
+# Cleanup
+#
+SET GLOBAL vsql_clickhouse.host = DEFAULT;
+UNINSTALL EXTENSION vsql_clickhouse;
