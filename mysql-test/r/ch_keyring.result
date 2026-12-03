@@ -1,9 +1,3 @@
-# ----------------------------------------------------------------------
-# Setup
-# Creating local configuration file for keyring component: component_keyring_file
-# Creating manifest file for current MySQL server instance
-# Re-starting mysql server with manifest file
-# ----------------------------------------------------------------------
 INSTALL EXTENSION vsql_clickhouse;
 SET GLOBAL vsql_clickhouse.host = '127.0.0.1';
 INSTALL PLUGIN keyring_udf SONAME 'keyring_udf.so';
@@ -66,10 +60,3 @@ UNINSTALL EXTENSION vsql_clickhouse;
 DROP FUNCTION keyring_key_store;
 DROP FUNCTION keyring_key_remove;
 UNINSTALL PLUGIN keyring_udf;
-# ----------------------------------------------------------------------
-# Teardown
-# Removing manifest file for current MySQL server instance
-# Removing local keyring file for keyring component: component_keyring_file
-# Removing local configuration file for keyring component: component_keyring_file
-# Restarting server without the manifest file
-# ----------------------------------------------------------------------

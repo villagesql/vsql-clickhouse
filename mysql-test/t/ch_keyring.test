@@ -25,7 +25,28 @@ if (!$clickhouse_up)
 }
 
 --source include/have_component_keyring_file.inc
---source suite/component_keyring_file/inc/setup_component.inc
+
+# Restart the server with component_keyring_file, by writing a local manifest
+# and keyring config into the data directory. This needs only files under
+# include/, which every VillageSQL test package ships.
+--disable_query_log
+--let CURRENT_DATADIR = `SELECT @@datadir`
+--let VSQL_CH_KEYRING_PATH = $MYSQLTEST_VARDIR/vsql_ch_keyring
+--perl
+use strict;
+use File::Basename;
+my ($exename) = fileparse($ENV{'MYSQLD'}, qr/\.[^.]*/);
+my $datadir = $ENV{'CURRENT_DATADIR'};
+open(my $m, '>', "$datadir/$exename.my") or die "cannot write manifest";
+print $m '{ "components": "file://component_keyring_file" }';
+close($m);
+open(my $c, '>', "$datadir/component_keyring_file.cnf") or die "cannot write keyring config";
+print $c '{ "path": "' . $ENV{'VSQL_CH_KEYRING_PATH'} . '", "read_only": false }';
+close($c);
+EOF
+--let $restart_parameters = restart:
+--source include/restart_mysqld_no_echo.inc
+--enable_query_log
 
 INSTALL EXTENSION vsql_clickhouse;
 SET GLOBAL vsql_clickhouse.host = '127.0.0.1';
@@ -79,4 +100,15 @@ UNINSTALL EXTENSION vsql_clickhouse;
 DROP FUNCTION keyring_key_store;
 DROP FUNCTION keyring_key_remove;
 UNINSTALL PLUGIN keyring_udf;
---source suite/component_keyring_file/inc/teardown_component.inc
+--disable_query_log
+--perl
+use strict;
+use File::Basename;
+my ($exename) = fileparse($ENV{'MYSQLD'}, qr/\.[^.]*/);
+my $datadir = $ENV{'CURRENT_DATADIR'};
+unlink "$datadir/$exename.my";
+unlink "$datadir/component_keyring_file.cnf";
+unlink $ENV{'VSQL_CH_KEYRING_PATH'};
+EOF
+--source include/force_restart.inc
+--enable_query_log
