@@ -39,6 +39,14 @@ NULL
 SELECT vsql_clickhouse.ch_scalar(NULL) AS v;
 v
 NULL
+# An empty string is a value, not NULL
+SELECT vsql_clickhouse.ch_scalar('SELECT ''''') IS NULL AS is_null,
+LENGTH(vsql_clickhouse.ch_scalar('SELECT ''''')) AS len;
+is_null	len
+0	0
+SELECT vsql_clickhouse.ch_scalar('SELECT '''', 1') IS NULL AS is_null;
+is_null
+0
 # Only the first row is kept, so a large result is not held in memory
 SET GLOBAL vsql_clickhouse.max_result_bytes = 1024;
 SELECT vsql_clickhouse.ch_scalar('SELECT number FROM numbers(100000)') AS v;
@@ -63,6 +71,11 @@ is_version
 #
 SELECT vsql_clickhouse.ch_scalar('SELECT * FROM no_such_table');
 ERROR HY000: VDF error in function 'ch_scalar': ClickHouse error 60 (UNKNOWN_TABLE): Unknown table expression identifier 'no_such_table' in scope SELECT * FROM no_such_table.
+# A FORMAT clause is an error, not a wrongly decoded value
+SELECT vsql_clickhouse.ch_scalar('SELECT 5 FORMAT JSON');
+ERROR HY000: VDF error in function 'ch_scalar': ClickHouse replied in format JSON, not TabSeparated; remove the FORMAT clause, the function sets the format itself
+SELECT vsql_clickhouse.ch_scalar('SELECT 5 FORMAT CSV');
+ERROR HY000: VDF error in function 'ch_scalar': ClickHouse replied in format CSV, not TabSeparated; remove the FORMAT clause, the function sets the format itself
 #
 # Cleanup
 #

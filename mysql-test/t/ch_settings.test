@@ -1,28 +1,5 @@
-# These tests talk to a ClickHouse server on 127.0.0.1:8123 and are skipped
-# when none answers there.
---perl
-use strict;
-use IO::Socket::INET;
-my $up = 0;
-my $sock = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 8123,
-                                 Proto => 'tcp', Timeout => 3);
-if ($sock) {
-  print $sock "GET /ping HTTP/1.0\r\n\r\n";
-  local $/;
-  my $reply = <$sock> // '';
-  $up = 1 if $reply =~ /Ok\./;
-  close($sock);
-}
-open(my $fh, '>', "$ENV{MYSQLTEST_VARDIR}/tmp/ch_settings_clickhouse.inc") or die;
-print $fh "let \$clickhouse_up = $up;\n";
-close($fh);
-EOF
---source $MYSQLTEST_VARDIR/tmp/ch_settings_clickhouse.inc
---remove_file $MYSQLTEST_VARDIR/tmp/ch_settings_clickhouse.inc
-if (!$clickhouse_up)
-{
-  --skip Needs a ClickHouse server on 127.0.0.1:8123
-}
+# Needs a ClickHouse server on 127.0.0.1:8123; skipped without one.
+--source ../include/have_clickhouse.inc
 
 INSTALL EXTENSION vsql_clickhouse;
 SET GLOBAL vsql_clickhouse.host = '127.0.0.1';
@@ -63,6 +40,22 @@ SET SESSION vsql_clickhouse.session_settings = 'max_threads 1 extra, x';
 SELECT vsql_clickhouse.ch_scalar('SELECT 1');
 SET SESSION vsql_clickhouse.session_settings = DEFAULT;
 
+--echo # Settings that the extension sets itself cannot be changed
+SET SESSION vsql_clickhouse.session_settings = 'default_format CSV';
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_query('SELECT 1 AS a');
+SET SESSION vsql_clickhouse.session_settings = 'max_threads 2, WAIT_END_OF_QUERY 0';
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_scalar('SELECT 1');
+SET SESSION vsql_clickhouse.session_settings = 'database other';
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_scalar('SELECT 1');
+SET SESSION vsql_clickhouse.session_settings = DEFAULT;
+SET GLOBAL vsql_clickhouse.settings = 'output_format_json_array_of_rows 0';
+--error ER_UDF_ERROR
+SELECT vsql_clickhouse.ch_query('SELECT 1 AS a');
+SET GLOBAL vsql_clickhouse.settings = DEFAULT;
+
 --echo # An unknown setting is rejected by ClickHouse
 SET SESSION vsql_clickhouse.session_settings = 'vsql_no_such_setting 1';
 --error ER_UDF_ERROR
@@ -82,7 +75,8 @@ SET GLOBAL vsql_clickhouse.max_result_bytes = DEFAULT;
 --echo # Connection problems are errors
 --echo #
 SET GLOBAL vsql_clickhouse.port = 1;
---replace_regex /after [0-9]+ ms/after N ms/
+# libcurl's wording differs by version: "Could not" or "Couldn't".
+--replace_regex /after [0-9]+ ms/after N ms/ /Could(n't| not) connect/Could not connect/
 --error ER_UDF_ERROR
 SELECT vsql_clickhouse.ch_scalar('SELECT 1');
 SET GLOBAL vsql_clickhouse.port = DEFAULT;

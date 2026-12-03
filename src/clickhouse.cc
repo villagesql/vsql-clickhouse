@@ -198,10 +198,10 @@ void on_init() {
   }
   g_abort.store(false);
   const curl_version_info_data *info = curl_version_info(CURLVERSION_NOW);
-  if (info == nullptr || (info->features & CURL_VERSION_THREADSAFE) == 0) {
+  if (info == nullptr || info->version_num < 0x075500 ||
+      (info->features & CURL_VERSION_THREADSAFE) == 0) {
     g_init_error =
-        "libcurl is not thread-safe; libcurl 7.84 or newer built with thread "
-        "support is required";
+        "libcurl 7.85 or newer, built with thread support, is required";
     return;
   }
   if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
@@ -251,14 +251,25 @@ class CurlLease {
  public:
   CurlLease() {
     std::lock_guard<std::mutex> lock(g_pool_mutex);
-    if (g_share == nullptr || g_stopping) return;
+    if (g_stopping) {
+      error_ = "request cancelled: vsql_clickhouse is being unloaded";
+      return;
+    }
+    if (g_share == nullptr) {
+      error_ = g_init_error;
+      return;
+    }
     if (!g_pool.empty()) {
       h_ = g_pool.back();
       g_pool.pop_back();
     } else {
       h_ = curl_easy_init();
     }
-    if (h_ != nullptr) ++g_in_flight;
+    if (h_ != nullptr) {
+      ++g_in_flight;
+    } else {
+      error_ = "libcurl could not create a request handle";
+    }
   }
   ~CurlLease() {
     if (h_ == nullptr) return;
@@ -279,9 +290,12 @@ class CurlLease {
   CurlLease &operator=(const CurlLease &) = delete;
 
   CURL *get() const { return h_; }
+  // Why get() is null.
+  const char *error() const { return error_; }
 
  private:
   CURL *h_ = nullptr;
+  const char *error_ = nullptr;
 };
 
 // ---------------------------------------------------------------------------
@@ -394,6 +408,33 @@ void set_param(Params &params, std::string_view name, std::string value) {
   params.emplace_back(std::string(name), std::move(value));
 }
 
+// Request parameters that build_params sets and that the result decoding
+// depends on. Changing one would make results wrong without an error.
+constexpr std::string_view kReservedSettings[] = {
+    "database",
+    "default_format",
+    "enable_http_compression",
+    "format_tsv_null_representation",
+    "output_format_json_array_of_rows",
+    "output_format_json_quote_64bit_integers",
+    "output_format_json_validate_utf8",
+    "output_format_tsv_crlf_end_of_line",
+    "wait_end_of_query",
+};
+
+bool iequals(std::string_view a, std::string_view b) {
+  return a.size() == b.size() &&
+         std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+           return std::tolower(static_cast<unsigned char>(x)) ==
+                  std::tolower(static_cast<unsigned char>(y));
+         });
+}
+
+bool is_reserved_setting(std::string_view name) {
+  return std::any_of(std::begin(kReservedSettings), std::end(kReservedSettings),
+                     [&](std::string_view r) { return iequals(r, name); });
+}
+
 Error parse_settings(std::string_view text, const char *source,
                      Params &params) {
   const size_t n = text.size();
@@ -413,6 +454,12 @@ Error parse_settings(std::string_view text, const char *source,
       return fail("expected a setting name at offset " + std::to_string(i));
     }
     const std::string_view name = text.substr(name_start, i - name_start);
+    if (is_reserved_setting(name)) {
+      return fail("setting '" + std::string(name) +
+                  "' is set by vsql_clickhouse and cannot be changed" +
+                  (iequals(name, "database") ? "; use vsql_clickhouse.database"
+                                             : ""));
+    }
     if (i == n || !is_space(text[i])) {
       return fail("expected a value after setting '" + std::string(name) +
                   "'");
@@ -531,7 +578,12 @@ size_t on_body(char *data, size_t size, size_t nmemb, void *userp) {
 struct Response {
   std::string body;
   std::string summary;  // X-ClickHouse-Summary
+  bool any_row = false;  // Body::kFirstLine: the reply held at least one row
 };
+
+const char *format_name(Format format) {
+  return format == Format::kJsonArray ? "JSONEachRow" : "TabSeparated";
+}
 
 std::string response_header(CURL *h, const char *name) {
   curl_header *header = nullptr;
@@ -641,8 +693,7 @@ Error read_password(const Config &cfg, std::string &password) {
 
 Error build_params(const Config &cfg, Format format, Params &params) {
   set_param(params, "database", cfg.database);
-  set_param(params, "default_format",
-            format == Format::kJsonArray ? "JSONEachRow" : "TabSeparated");
+  set_param(params, "default_format", format_name(format));
   if (format == Format::kJsonArray) {
     set_param(params, "output_format_json_array_of_rows", "1");
   }
@@ -710,7 +761,7 @@ Error run_statement(const Config &cfg, std::string_view sql, Format format,
   // Declared after everything it points at, so it is reset first.
   CurlLease lease;
   CURL *h = lease.get();
-  if (h == nullptr) return std::string(g_init_error);
+  if (h == nullptr) return std::string(lease.error());
 
   curl_easy_setopt(h, CURLOPT_CURLU, url.get());
   curl_easy_setopt(h, CURLOPT_PROTOCOLS_STR, "http,https");
@@ -759,6 +810,18 @@ Error run_statement(const Config &cfg, std::string_view sql, Format format,
         status, sink.body,
         response_header(h, "X-ClickHouse-Exception-Code"));
   }
+  if (body != Body::kErrorOnly) {
+    // Statements that return rows name their output format. A FORMAT clause
+    // in the SQL overrides default_format, and the body would then be
+    // decoded as the wrong format.
+    const std::string got = response_header(h, "X-ClickHouse-Format");
+    if (!got.empty() && got != format_name(format)) {
+      return "ClickHouse replied in format " + got + ", not " +
+             format_name(format) +
+             "; remove the FORMAT clause, the function sets the format itself";
+    }
+  }
+  resp.any_row = sink.line_done || !sink.body.empty();
   resp.body = std::move(sink.body);
   resp.summary = response_header(h, "X-ClickHouse-Summary");
   return std::nullopt;
@@ -782,10 +845,12 @@ long long written_rows(std::string_view summary) {
 // TabSeparated decoding for single values.
 // ---------------------------------------------------------------------------
 
-// The first field of the first row of a TabSeparated body; nullopt when there
-// are no rows or the field is NULL.
-std::optional<std::string> first_tsv_field(std::string_view body) {
-  if (body.empty()) return std::nullopt;
+// The first field of the first row of a TabSeparated reply read with
+// Body::kFirstLine; nullopt when there are no rows or the field is NULL. An
+// empty first line is a row whose first field is the empty string.
+std::optional<std::string> first_tsv_field(const Response &resp) {
+  if (!resp.any_row) return std::nullopt;
+  const std::string_view body = resp.body;
   const std::string_view field = body.substr(0, body.find_first_of("\t\n"));
   if (field == "\\N") return std::nullopt;
   std::string value;
@@ -815,7 +880,7 @@ Error server_version(const Config &cfg, std::string &version) {
                               Body::kFirstLine, resp)) {
     return e;
   }
-  std::optional<std::string> value = first_tsv_field(resp.body);
+  std::optional<std::string> value = first_tsv_field(resp);
   if (!value) return std::string("ClickHouse returned no version");
   version = std::move(*value);
   size_t dots = 0;
@@ -995,7 +1060,7 @@ void ch_scalar_impl(PendingResult &st, StringArg sql, StringResult out) try {
                                 Body::kFirstLine, resp)) {
       return e;
     }
-    value = first_tsv_field(resp.body);
+    value = first_tsv_field(resp);
     return std::nullopt;
   });
 } catch (const std::exception &e) {

@@ -24,7 +24,8 @@ result travels back.
 
 - CMake 3.18 or higher
 - A C++17 compiler
-- libcurl with development headers
+- libcurl 7.85 or newer, with development headers, built with thread support
+  (Ubuntu 22.04 ships 7.81 and is too old; 24.04 ships 8.5)
 - VillageSQL. You do **not** need to build the server from source. Install it
   with the [install script](https://villagesql.com/docs/mysql-8.4/stable/quickstart)
   and choose **Prebuilt**, not Docker: a prebuilt install puts the server
@@ -64,6 +65,20 @@ To build against an unpacked SDK instead, pass
 `build/vsql_clickhouse.veb` to the server's `veb_dir`
 (`SHOW VARIABLES LIKE 'veb_dir'`).
 
+### Building for a server built from `main`
+
+By default the extension builds against the SDK's stable ABI, which matches
+released servers. A server built from VillageSQL's `main` branch refuses that
+build with `no matching ABI version for capability 'vsql::sys_var'`. Build
+against the dev ABI instead; `build.sh` passes its arguments on to `cmake`:
+
+```bash
+./build.sh -DVSQL_USE_DEV_ABI=ON
+```
+
+The option is kept in `build/CMakeCache.txt`; pass `-DVSQL_USE_DEV_ABI=OFF`,
+or remove `build/`, to go back to the stable ABI.
+
 ## Installing
 
 The extension uses VillageSQL **preview** capabilities for its system
@@ -95,7 +110,10 @@ HTTP request to ClickHouse per call. None is deterministic, since each reads
 remote data.
 
 The `sql` argument is ClickHouse SQL, not MySQL SQL. Do not end it with a
-`FORMAT` clause: each function picks the output format it needs.
+`FORMAT` clause: each function picks the output format it needs. A query
+whose result comes back in another format is an error. In `ch_exec`, an
+`INSERT ... FORMAT CSV` followed by its data is fine: there the clause names
+the input format.
 
 ### `ch_query(sql) → STRING`
 
@@ -232,8 +250,16 @@ effect on the next function call.
 [ClickHouse settings](https://clickhouse.com/docs/operations/settings/settings)
 as `'name value, name value'`. Quote a value that holds a comma or space with
 single quotes, and escape with a backslash. A setting in `session_settings`
-overrides the same setting in `settings`. Settings are not checked by the
-extension; ClickHouse rejects unknown ones.
+overrides the same setting in `settings`. ClickHouse rejects unknown
+settings.
+
+The extension sets some request parameters itself, because it decodes the
+result in the format they choose. Naming one of these in `settings` or
+`session_settings` is an error: `database` (use `vsql_clickhouse.database`),
+`default_format`, `enable_http_compression`, `format_tsv_null_representation`,
+`output_format_json_array_of_rows`, `output_format_json_quote_64bit_integers`,
+`output_format_json_validate_utf8`, `output_format_tsv_crlf_end_of_line` and
+`wait_end_of_query`.
 
 ```sql
 SET PERSIST vsql_clickhouse.settings = 'max_execution_time 60';
@@ -379,7 +405,8 @@ SET SESSION vsql_clickhouse.session_settings = 'max_threads 2, final 1';
 - **JSON instead of typed rows.** `ch_query` returns JSON; types are chosen in
   `JSON_TABLE` or by casting. Values that do not fit a JSON number keep full
   precision with `ch_scalar`, which returns ClickHouse's text.
-- **No `FORMAT` clause.** The functions set the output format themselves.
+- **No `FORMAT` clause.** The functions set the output format themselves, and
+  a query that names another output format is an error.
 - **Invalid UTF-8 is replaced, not rejected.** Invalid UTF-8 in a ClickHouse
   string is replaced with U+FFFD in `ch_query` output, so the result is always
   valid JSON.
@@ -430,6 +457,12 @@ villagesql-server issue tracks that feature, a 👍 on it helps.
   `timeout_ms` reasonable, and kill the query on ClickHouse
   (`KILL QUERY WHERE ...`) if needed. *Would need:* a cancellation check
   exposed to extension functions.
+- **A timeout does not cancel the statement.** When `timeout_ms` expires, the
+  function returns an error, but ClickHouse keeps running the statement. A
+  `ch_exec` that times out can still insert or change data afterwards. Check
+  the result on ClickHouse before retrying a write. Setting ClickHouse's own
+  `max_execution_time` in `settings` below `timeout_ms` lets ClickHouse give
+  up first, but rows it inserted before stopping stay inserted.
 - **One request per call.** Each call is an HTTP request, and reads the
   string system variables, which the preview API returns as copies. Calling
   `ch_*` once per row of a large MySQL table makes one ClickHouse request per

@@ -45,8 +45,8 @@ find_package(VillageSQL REQUIRED)
 message(STATUS "VillageSQL SDK found at: ${VillageSQL_PREFIX}")
 message(STATUS "VillageSQL include dir: ${VillageSQL_INCLUDE_DIR}")
 
-# libcurl speaks ClickHouse's HTTP interface.
-find_package(CURL REQUIRED)
+# libcurl speaks ClickHouse's HTTP interface. 7.85 adds CURLOPT_PROTOCOLS_STR.
+find_package(CURL 7.85 REQUIRED)
 
 add_library(clickhouse SHARED
     src/clickhouse.cc

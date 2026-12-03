@@ -81,6 +81,13 @@ ERROR HY000: VDF error in function 'ch_query': ClickHouse error 60 (UNKNOWN_TABL
 SELECT vsql_clickhouse.ch_query('SELEC 1');
 ERROR HY000: VDF error in function 'ch_query': ClickHouse error 62 (SYNTAX_ERROR): Syntax error: failed at position 1 (SELEC): SELEC 1. Expected one of: ...
 #
+# A FORMAT clause is an error, not a wrongly decoded result
+#
+SELECT vsql_clickhouse.ch_query('SELECT number FROM numbers(3) FORMAT CSV');
+ERROR HY000: VDF error in function 'ch_query': ClickHouse replied in format CSV, not JSONEachRow; remove the FORMAT clause, the function sets the format itself
+SELECT vsql_clickhouse.ch_query('SELECT 1 AS a FORMAT JSON');
+ERROR HY000: VDF error in function 'ch_query': ClickHouse replied in format JSON, not JSONEachRow; remove the FORMAT clause, the function sets the format itself
+#
 # Cleanup
 #
 SET GLOBAL vsql_clickhouse.host = DEFAULT;

@@ -45,6 +45,21 @@ SET SESSION vsql_clickhouse.session_settings = 'max_threads 1 extra, x';
 SELECT vsql_clickhouse.ch_scalar('SELECT 1');
 ERROR HY000: VDF error in function 'ch_scalar': vsql_clickhouse.session_settings: expected a value after setting 'x'
 SET SESSION vsql_clickhouse.session_settings = DEFAULT;
+# Settings that the extension sets itself cannot be changed
+SET SESSION vsql_clickhouse.session_settings = 'default_format CSV';
+SELECT vsql_clickhouse.ch_query('SELECT 1 AS a');
+ERROR HY000: VDF error in function 'ch_query': vsql_clickhouse.session_settings: setting 'default_format' is set by vsql_clickhouse and cannot be changed
+SET SESSION vsql_clickhouse.session_settings = 'max_threads 2, WAIT_END_OF_QUERY 0';
+SELECT vsql_clickhouse.ch_scalar('SELECT 1');
+ERROR HY000: VDF error in function 'ch_scalar': vsql_clickhouse.session_settings: setting 'WAIT_END_OF_QUERY' is set by vsql_clickhouse and cannot be changed
+SET SESSION vsql_clickhouse.session_settings = 'database other';
+SELECT vsql_clickhouse.ch_scalar('SELECT 1');
+ERROR HY000: VDF error in function 'ch_scalar': vsql_clickhouse.session_settings: setting 'database' is set by vsql_clickhouse and cannot be changed; use vsql_clickhouse.database
+SET SESSION vsql_clickhouse.session_settings = DEFAULT;
+SET GLOBAL vsql_clickhouse.settings = 'output_format_json_array_of_rows 0';
+SELECT vsql_clickhouse.ch_query('SELECT 1 AS a');
+ERROR HY000: VDF error in function 'ch_query': vsql_clickhouse.settings: setting 'output_format_json_array_of_rows' is set by vsql_clickhouse and cannot be changed
+SET GLOBAL vsql_clickhouse.settings = DEFAULT;
 # An unknown setting is rejected by ClickHouse
 SET SESSION vsql_clickhouse.session_settings = 'vsql_no_such_setting 1';
 SELECT vsql_clickhouse.ch_scalar('SELECT 1');

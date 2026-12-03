@@ -25,6 +25,10 @@ written
 SELECT vsql_clickhouse.ch_exec('SELECT * FROM vsql_ch_exec_test.t') AS written;
 written
 0
+# INSERT ... FORMAT names the input format, which is allowed
+SELECT vsql_clickhouse.ch_exec('INSERT INTO vsql_ch_exec_test.t FORMAT CSV\n30,"x"\n31,"y"') AS written;
+written
+2
 # Rows from a MySQL table, built into the statement text
 CREATE TABLE src (id INT, v VARCHAR(10));
 INSERT INTO src VALUES (100, 'p'), (101, 'q');
@@ -41,7 +45,7 @@ rows_json
 SET GLOBAL vsql_clickhouse.database = 'vsql_ch_exec_test';
 SELECT vsql_clickhouse.ch_scalar('SELECT count() FROM t') AS row_count;
 row_count
-9
+11
 SET GLOBAL vsql_clickhouse.database = DEFAULT;
 # NULL input returns NULL and runs nothing
 SELECT vsql_clickhouse.ch_exec(NULL) AS written;

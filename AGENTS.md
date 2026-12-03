@@ -55,6 +55,8 @@ dependency is libcurl, found with `find_package(CURL)`. The build produces
 - `manifest.json` - extension metadata; the only place the version lives
 - `CMakeLists.txt`, `cmake/FindVillageSQL.cmake` - build
 - `mysql-test/t/`, `mysql-test/r/` - MTR tests and recorded results
+- `mysql-test/include/have_clickhouse.inc` - skips a test when no ClickHouse
+  answers; tests source it as `../include/have_clickhouse.inc`
 
 ## Conventions
 

@@ -1,28 +1,5 @@
-# These tests talk to a ClickHouse server on 127.0.0.1:8123 and are skipped
-# when none answers there.
---perl
-use strict;
-use IO::Socket::INET;
-my $up = 0;
-my $sock = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 8123,
-                                 Proto => 'tcp', Timeout => 3);
-if ($sock) {
-  print $sock "GET /ping HTTP/1.0\r\n\r\n";
-  local $/;
-  my $reply = <$sock> // '';
-  $up = 1 if $reply =~ /Ok\./;
-  close($sock);
-}
-open(my $fh, '>', "$ENV{MYSQLTEST_VARDIR}/tmp/ch_exec_clickhouse.inc") or die;
-print $fh "let \$clickhouse_up = $up;\n";
-close($fh);
-EOF
---source $MYSQLTEST_VARDIR/tmp/ch_exec_clickhouse.inc
---remove_file $MYSQLTEST_VARDIR/tmp/ch_exec_clickhouse.inc
-if (!$clickhouse_up)
-{
-  --skip Needs a ClickHouse server on 127.0.0.1:8123
-}
+# Needs a ClickHouse server on 127.0.0.1:8123; skipped without one.
+--source ../include/have_clickhouse.inc
 
 INSTALL EXTENSION vsql_clickhouse;
 SET GLOBAL vsql_clickhouse.host = '127.0.0.1';
@@ -39,6 +16,9 @@ SELECT vsql_clickhouse.ch_exec('INSERT INTO vsql_ch_exec_test.t SELECT number + 
 
 --echo # A query's result is discarded; nothing is written
 SELECT vsql_clickhouse.ch_exec('SELECT * FROM vsql_ch_exec_test.t') AS written;
+
+--echo # INSERT ... FORMAT names the input format, which is allowed
+SELECT vsql_clickhouse.ch_exec('INSERT INTO vsql_ch_exec_test.t FORMAT CSV\n30,"x"\n31,"y"') AS written;
 
 --echo # Rows from a MySQL table, built into the statement text
 CREATE TABLE src (id INT, v VARCHAR(10));
